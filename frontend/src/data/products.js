@@ -195,5 +195,8 @@ export const products = [
 
 export const formatPrice = (price) => `$${price.toFixed(2)}`;
 
-export const imageUrl = (image, width = 720, height = null) =>
-  `https://images.unsplash.com/${image}?auto=format&fit=crop&w=${width}${height ? `&h=${height}` : ""}&q=85`;
+export const imageUrl = (image, width = 720, height = null) => {
+  if (!image) return "";
+  if (/^https?:\/\//i.test(image)) return image;
+  return `https://images.unsplash.com/${image}?auto=format&fit=crop&w=${width}${height ? `&h=${height}` : ""}&q=85`;
+};

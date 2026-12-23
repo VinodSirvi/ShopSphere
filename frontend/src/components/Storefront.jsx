@@ -75,7 +75,7 @@ export function Icon({ name, size = 20, className = "" }) {
 }
 
 export function ProductImage({ product, className = "" }) {
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState(!product.image);
   return (
     <div className={`product-image ${className}`}>
       {failed ? (
@@ -389,6 +389,9 @@ export function ProductSection({
   query,
   onAdd,
   onDetails,
+  loading = false,
+  error = "",
+  onRetry,
   title = "The good stuff",
   subtitle = "YOUR NEW EVERYDAY FAVORITES",
   id = "shop",
@@ -422,7 +425,15 @@ export function ProductSection({
           {products.length.toString().padStart(2, "0")} PIECES
         </span>
       </div>
-      {products.length ? (
+      {loading ? (
+        <div className="product-load-state" role="status">Loading the latest finds…</div>
+      ) : error ? (
+        <div className="product-load-state product-load-error" role="alert">
+          <strong>We couldn’t load the shop right now.</strong>
+          <span>{error}</span>
+          <button type="button" className="link-button" onClick={onRetry}>Try again</button>
+        </div>
+      ) : products.length ? (
         <div className="product-grid">
           {products.map((product) => (
             <ProductCard

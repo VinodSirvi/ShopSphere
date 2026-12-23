@@ -1669,6 +1669,18 @@ main {
 .product-not-found .button {
   margin-top: 4px;
 }
+.product-api-warning {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 14px;
+  padding: 10px 12px;
+  border: 1px solid #e5ded2;
+  background: #f7f4eb;
+  color: #78644d;
+  font-size: 9px;
+}
 
 /* Shopping cart and checkout routes */
 .cart-page {

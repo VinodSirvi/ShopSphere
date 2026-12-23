@@ -3,6 +3,12 @@ import { Navigate, Route, Routes, useNavigate } from "react-router-dom";
 import "./App.css";
 import { categories, products } from "./data/products";
 import {
+  createProduct as createBackendProduct,
+  deleteProduct as deleteBackendProduct,
+  fetchProducts,
+  updateProduct as updateBackendProduct,
+} from "./services/productApi";
+import {
   AnnouncementBar,
   BestSellers,
   CartDrawer,
@@ -28,17 +34,7 @@ import {
   saveDemoSession,
 } from "./auth/demoAuth";
 
-const CATALOG_KEY = "shopsphere-products";
 const ORDERS_KEY = "shopsphere-orders";
-
-function loadSavedProducts() {
-  try {
-    const saved = JSON.parse(localStorage.getItem(CATALOG_KEY) || "null");
-    return Array.isArray(saved) ? saved : products;
-  } catch {
-    return products;
-  }
-}
 
 function loadSavedOrders() {
   try {
@@ -76,7 +72,9 @@ function App() {
   const navigate = useNavigate();
   const [query, setQuery] = useState("");
   const [activeCategory, setActiveCategory] = useState("All");
-  const [productList, setProductList] = useState(loadSavedProducts);
+  const [productList, setProductList] = useState(products);
+  const [productsLoading, setProductsLoading] = useState(true);
+  const [productsError, setProductsError] = useState("");
   const [cart, setCart] = useState(() => loadSavedCart(productList));
   const [orders, setOrders] = useState(loadSavedOrders);
   const [cartOpen, setCartOpen] = useState(false);
@@ -102,6 +100,42 @@ function App() {
     (count, item) => count + item.quantity,
     0,
   );
+
+  useEffect(() => {
+    let active = true;
+    fetchProducts()
+      .then((apiProducts) => {
+        if (!active) return;
+        setProductList(apiProducts);
+        setProductsError("");
+        setCart((currentCart) => {
+          const nextCart = {};
+          Object.values(currentCart).forEach((item) => {
+            const matchingProduct = apiProducts.find(
+              (product) =>
+                product.id === item.product.id ||
+                product.name.toLowerCase() === item.product.name.toLowerCase(),
+            );
+            const product = matchingProduct || item.product;
+            if (product.stock < 1) return;
+            nextCart[product.id] = {
+              product,
+              quantity: Math.min(item.quantity, product.stock),
+            };
+          });
+          return nextCart;
+        });
+      })
+      .catch((error) => {
+        if (active) setProductsError(error.message);
+      })
+      .finally(() => {
+        if (active) setProductsLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!cartOpen) return undefined;
@@ -142,10 +176,6 @@ function App() {
   }, [cart]);
 
   useEffect(() => {
-    localStorage.setItem(CATALOG_KEY, JSON.stringify(productList));
-  }, [productList]);
-
-  useEffect(() => {
     localStorage.setItem(ORDERS_KEY, JSON.stringify(orders));
   }, [orders]);
 
@@ -159,20 +189,50 @@ function App() {
     showMessage(`Welcome, ${authenticatedUser.name}.`, "success");
   }
 
-  function saveProducts(nextProducts) {
+  function reconcileCartWithProduct(updatedProduct) {
     setCart((currentCart) => {
-      const nextCart = {};
-      Object.entries(currentCart).forEach(([id, item]) => {
-        const updatedProduct = nextProducts.find((product) => product.id === id);
-        if (!updatedProduct || updatedProduct.stock < 1) return;
-        nextCart[id] = {
+      const currentItem = currentCart[updatedProduct.id] || Object.values(currentCart).find(
+        (item) => item.product.apiId === updatedProduct.apiId,
+      );
+      if (!currentItem) return currentCart;
+      if (updatedProduct.stock < 1) {
+        const nextCart = { ...currentCart };
+        delete nextCart[currentItem.product.id];
+        return nextCart;
+      }
+      return {
+        ...currentCart,
+        [updatedProduct.id]: {
           product: updatedProduct,
-          quantity: Math.min(item.quantity, updatedProduct.stock),
-        };
-      });
-      return nextCart;
+          quantity: Math.min(currentItem.quantity, updatedProduct.stock),
+        },
+      };
     });
-    setProductList(nextProducts);
+  }
+
+  async function createCatalogProduct(product) {
+    const createdProduct = await createBackendProduct(product);
+    setProductList((current) => [createdProduct, ...current]);
+    return createdProduct;
+  }
+
+  async function updateCatalogProduct(product) {
+    const updatedProduct = await updateBackendProduct(product);
+    setProductList((current) => current.map((item) =>
+      item.apiId === updatedProduct.apiId ? updatedProduct : item,
+    ));
+    reconcileCartWithProduct(updatedProduct);
+    return updatedProduct;
+  }
+
+  async function deleteCatalogProduct(product) {
+    await deleteBackendProduct(product);
+    setProductList((current) => current.filter((item) => item.apiId !== product.apiId));
+    setCart((current) => {
+      const next = { ...current };
+      delete next[product.id];
+      return next;
+    });
   }
 
   function saveOrders(nextOrders) {
@@ -390,6 +450,16 @@ function App() {
                 query={query}
                 onAdd={addToCart}
                 onDetails={(product) => navigate(`/product/${product.id}`)}
+                loading={productsLoading}
+                error={productsError}
+                onRetry={() => {
+                  setProductsLoading(true);
+                  setProductsError("");
+                  fetchProducts()
+                    .then(setProductList)
+                    .catch((error) => setProductsError(error.message))
+                    .finally(() => setProductsLoading(false));
+                }}
               />
               <OfferBanner onShopClick={resetShopView} />
               <BestSellers
@@ -423,21 +493,20 @@ function App() {
               products={productList}
               orders={orders}
               customers={loadDemoCustomers()}
-              onSaveProducts={setProductList}
+              productsLoading={productsLoading}
+              productsError={productsError}
+              onRetryProducts={() => {
+                setProductsLoading(true);
+                setProductsError("");
+                fetchProducts()
+                  .then(setProductList)
+                  .catch((error) => setProductsError(error.message))
+                  .finally(() => setProductsLoading(false));
+              }}
+              onCreateProduct={createCatalogProduct}
+              onUpdateProduct={updateCatalogProduct}
+              onDeleteProduct={deleteCatalogProduct}
               onUpdateOrders={setOrders}
-              user={user}
-            />
-          }
-        />
-        <Route
-          path="/admin"
-          element={
-            <AdminDashboardPage
-              products={productList}
-              orders={orders}
-              customers={loadDemoCustomers()}
-              onSaveProducts={saveProducts}
-              onUpdateOrders={saveOrders}
               user={user}
             />
           }
@@ -475,8 +544,18 @@ function App() {
         <Route
           path="/product/:productId"
           element={
-              <ProductDetailsPage
-                products={productList}
+            <ProductDetailsPage
+              products={productList}
+              loading={productsLoading}
+              error={productsError}
+              onRetryProducts={() => {
+                setProductsLoading(true);
+                setProductsError("");
+                fetchProducts()
+                  .then(setProductList)
+                  .catch((error) => setProductsError(error.message))
+                  .finally(() => setProductsLoading(false));
+              }}
               onAddToCart={addToCart}
               onBuyNow={(product, quantity) => {
                 if (addToCart(product, quantity)) setCartOpen(true);

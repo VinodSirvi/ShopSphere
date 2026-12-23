@@ -59,13 +59,14 @@ function EmptyTable({ children }) {
 function AdminProductForm({ initialProduct, categories, onClose, onSave }) {
   const [form, setForm] = useState(initialProduct || emptyProduct());
   const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
 
   function update(event) {
     const { name, value } = event.target;
     setForm((current) => ({ ...current, [name]: value }));
   }
 
-  function submit(event) {
+  async function submit(event) {
     event.preventDefault();
     const price = Number(form.price);
     const stock = Number(form.stock);
@@ -88,19 +89,27 @@ function AdminProductForm({ initialProduct, categories, onClose, onSave }) {
       setError("Original price must be greater than the current price.");
       return;
     }
-    onSave({
-      ...form,
-      name: form.name.trim(),
-      category: form.category.trim(),
-      price,
-      oldPrice,
-      rating,
-      reviews,
-      stock,
-      image: form.image.trim().replace(/^https:\/\/images\.unsplash\.com\//, "").split("?")[0],
-      imageAlt: form.imageAlt.trim() || form.name.trim(),
-      description: form.description.trim(),
-    });
+    setSaving(true);
+    setError("");
+    try {
+      await onSave({
+        ...form,
+        name: form.name.trim(),
+        category: form.category.trim(),
+        price,
+        oldPrice,
+        rating,
+        reviews,
+        stock,
+        image: form.image.trim().replace(/^https:\/\/images\.unsplash\.com\//, "").split("?")[0],
+        imageAlt: form.imageAlt.trim() || form.name.trim(),
+        description: form.description.trim(),
+      });
+    } catch (saveError) {
+      setError(saveError.message || "Could not save this product to the API.");
+    } finally {
+      setSaving(false);
+    }
   }
 
   return (
@@ -124,7 +133,7 @@ function AdminProductForm({ initialProduct, categories, onClose, onSave }) {
           <label className="admin-field admin-field-wide"><span>Image description</span><input name="imageAlt" value={form.imageAlt} onChange={update} /></label>
           <label className="admin-field admin-field-wide"><span>Description</span><textarea name="description" rows="3" value={form.description} onChange={update} required /></label>
           {error && <p className="admin-form-error admin-field-wide" role="alert">{error}</p>}
-          <div className="admin-form-actions admin-field-wide"><button type="button" className="admin-secondary-button" onClick={onClose}>Cancel</button><button type="submit" className="admin-primary-button">{initialProduct ? "Save changes" : "Add product"}</button></div>
+          <div className="admin-form-actions admin-field-wide"><button type="button" className="admin-secondary-button" onClick={onClose} disabled={saving}>Cancel</button><button type="submit" className="admin-primary-button" disabled={saving}>{saving ? "Saving…" : initialProduct ? "Save changes" : "Add product"}</button></div>
         </form>
       </section>
     </div>
@@ -155,7 +164,7 @@ function MiniChart({ title, points, valueKey, formatValue, color = "olive" }) {
   );
 }
 
-export default function AdminDashboardPage({ products, orders, customers, onSaveProducts, onUpdateOrders, user }) {
+export default function AdminDashboardPage({ products, orders, customers, productsLoading, productsError, onRetryProducts, onCreateProduct, onUpdateProduct, onDeleteProduct, onUpdateOrders, user }) {
   const [section, setSection] = useState("Overview");
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("All statuses");
@@ -195,21 +204,25 @@ export default function AdminDashboardPage({ products, orders, customers, onSave
     return section === "Products" ? "Product catalog" : section === "Orders" ? "Orders" : section === "Customers" ? "Customers" : "Inventory";
   }
 
-  function saveProduct(product) {
+  async function saveProduct(product) {
     const isEditing = Boolean(productModal?.product);
-    const id = productModal?.product?.id || `product-${Date.now().toString(36)}`;
-    const nextProducts = productModal?.product
-      ? products.map((item) => item.id === id ? { ...item, ...product } : item)
-      : [{ ...product, id }, ...products];
-    onSaveProducts(nextProducts);
+    if (productModal?.product) {
+      await onUpdateProduct({ ...productModal.product, ...product });
+    } else {
+      await onCreateProduct(product);
+    }
     setProductModal(null);
     setNotice(isEditing ? "Product changes saved." : "Product added to the catalog.");
   }
 
-  function deleteProduct(product) {
+  async function deleteProduct(product) {
     if (!window.confirm(`Delete “${product.name}” from the catalog? This cannot be undone.`)) return;
-    onSaveProducts(products.filter((item) => item.id !== product.id));
-    setNotice(`${product.name} was deleted.`);
+    try {
+      await onDeleteProduct(product);
+      setNotice(`${product.name} was deleted.`);
+    } catch (error) {
+      setNotice(error.message || "Could not delete the product from the API.");
+    }
   }
 
   function updateStatus(orderId, status) {
@@ -255,6 +268,7 @@ export default function AdminDashboardPage({ products, orders, customers, onSave
 
         {notice && <div className="admin-notice" role="status"><Icon name="check" size={16} />{notice}<button type="button" onClick={() => setNotice("")} aria-label="Dismiss notice"><Icon name="close" size={14} /></button></div>}
         <div className="admin-demo-note"><Icon name="shield" size={15} /> Demo dashboard only. Browser storage is not secure admin authentication.</div>
+        {productsError && <div className="admin-api-error" role="alert"><span>{productsError}</span><button type="button" className="admin-secondary-button" onClick={onRetryProducts}>Retry product API</button></div>}
 
         {section === "Overview" && (
           <>
@@ -272,8 +286,8 @@ export default function AdminDashboardPage({ products, orders, customers, onSave
           <section className="admin-panel admin-table-panel">
             <div className="admin-panel-heading admin-table-heading"><div><span className="admin-eyebrow">CATALOG / OPERATIONS</span><h2>{filteredTitle()}</h2></div><div className="admin-table-tools"><label className="admin-search"><Icon name="search" size={16} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder={`Search ${section.toLowerCase()}…`} aria-label={`Search ${section.toLowerCase()}`} /></label>{section === "Products" && <button type="button" className="admin-primary-button" onClick={() => setProductModal({ product: null })}><Icon name="plus" size={16} /> Add product</button>}{section === "Orders" && <select className="admin-filter" value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)} aria-label="Filter orders by status"><option>All statuses</option>{orderStatuses.map((status) => <option key={status}>{status}</option>)}</select>}</div></div>
             <div className="admin-table-wrap">
-              {section === "Products" && <ProductsTable products={filteredProducts} onView={setViewProduct} onEdit={(product) => setProductModal({ product })} onDelete={deleteProduct} />}
-              {section === "Inventory" && <InventoryTable products={filteredProducts} threshold={Number(profile.lowStockThreshold ?? 5)} />}
+              {section === "Products" && (productsLoading ? <EmptyTable>Loading products from Spring Boot…</EmptyTable> : <ProductsTable products={filteredProducts} onView={setViewProduct} onEdit={(product) => setProductModal({ product })} onDelete={deleteProduct} />)}
+              {section === "Inventory" && (productsLoading ? <EmptyTable>Loading inventory from Spring Boot…</EmptyTable> : <InventoryTable products={filteredProducts} threshold={Number(profile.lowStockThreshold ?? 5)} />)}
               {section === "Orders" && <OrdersTable orders={filteredOrders} onStatusChange={updateStatus} />}
               {section === "Customers" && <CustomersTable customers={filteredCustomers} orders={orders} />}
             </div>

@@ -8,7 +8,7 @@ export default function ProductDetailsRoute(props) {
   return <ProductDetailsPage key={productId} {...props} />;
 }
 
-function ProductDetailsPage({ products, onAddToCart, onBuyNow }) {
+function ProductDetailsPage({ products, loading, error, onRetryProducts, onAddToCart, onBuyNow }) {
   const { productId } = useParams();
   const navigate = useNavigate();
   const product = products.find((item) => item.id === productId);
@@ -31,6 +31,19 @@ function ProductDetailsPage({ products, onAddToCart, onBuyNow }) {
   }, [product, products]);
 
   if (!product) {
+    if (loading) {
+      return <div className="details-page section-wrap product-not-found" role="status">Loading product details…</div>;
+    }
+    if (error) {
+      return (
+        <div className="details-page section-wrap product-not-found" role="alert">
+          <span className="eyebrow">SHOPSPHERE FINDS</span>
+          <h1>We couldn’t load this product.</h1>
+          <p>{error}</p>
+          <button type="button" className="button button-dark" onClick={onRetry}>Try again</button>
+        </div>
+      );
+    }
     return (
       <div className="details-page section-wrap product-not-found">
         <span className="eyebrow">SHOPSPHERE FINDS</span>
@@ -71,6 +84,12 @@ function ProductDetailsPage({ products, onAddToCart, onBuyNow }) {
 
   return (
     <div className="details-page">
+      {error && (
+        <div className="product-api-warning section-wrap" role="alert">
+          The catalog refresh failed. Showing the available product data. {error}
+          <button type="button" className="link-button" onClick={onRetryProducts}>Retry</button>
+        </div>
+      )}
       <div className="details-breadcrumb section-wrap" aria-label="Breadcrumb">
         <Link to="/">Home</Link>
         <span>/</span>

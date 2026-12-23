@@ -1,0 +1,24 @@
+Step 1: Spring Initializr open karo
+Spring Initializr – Create Spring Boot ProjectAbhi ye configuration select karna:
+Setting	Value
+Project	Maven
+Language	Java
+Spring Boot	Stable version (not SNAPSHOT)
+Group	com.shopsphere
+Artifact	backend
+Name	ShopSphere
+Packaging	Jar
+Java	21
+Dependencies:
+- Spring Web
+- Spring Data JPA
+- MySQL Driver
+- Validation
+- Spring Boot DevTools
+Abhi Spring Security add nahi karenge; authentication wale step par add karenge.
+
+Project generate karke ZIP download karna. Extract karke uska content apne existing ShopSphere/backend folder mein rakhna.
+
+Phir mujhe bata dena. Hum backend ko step-by-step build karenge aur har important code ka purpose bhi samjhenge.
+
+=============================================================================================================================
