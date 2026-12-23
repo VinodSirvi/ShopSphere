@@ -1,0 +1,87 @@
+You are a senior React frontend developer and UI/UX designer.
+
+I am building a professional e-commerce website called **ShopSphere** using React + Vite.
+
+First, inspect my existing project structure and understand the current setup. Then build a complete, premium-looking e-commerce homepage.
+
+### 1. Design requirements
+
+Create a modern shopping website inspired by premium e-commerce platforms.
+
+**Navbar**
+- ShopSphere logo
+- Home, Shop, Categories, About
+- Functional product search bar
+- Login and Sign Up buttons
+- Shopping cart icon with live item count
+
+**Hero section**
+- Attractive promotional banner
+- Heading: "Discover Products You'll Love"
+- Short description
+- Shop Now button
+- Professional shopping-related imagery
+
+**Categories**
+- Electronics
+- Fashion
+- Home & Living
+- Accessories
+- Beauty
+
+**Featured products**
+- Display at least 8 products.
+- Product image, name, price and rating.
+- Discount labels.
+- Add to Cart button.
+- View Details button.
+
+**Additional sections**
+- Special offers banner
+- Best sellers
+- Newsletter subscription
+- Professional footer
+
+### 2. Functionality
+
+- Search products by name.
+- Add products to cart.
+- Update cart item count.
+- Prevent invalid cart quantities.
+- Implement category filtering.
+- Add working navigation links.
+- Show appropriate feedback when a product is added.
+
+Use React state and reusable components.
+
+### 3. Design style
+
+- Premium, clean and modern UI.
+- White/light background.
+- Dark text with tasteful accent colors.
+- Beautiful product cards.
+- Consistent spacing and typography.
+- Smooth hover animations.
+- Fully responsive on desktop, tablet and mobile.
+
+### 4. Technical requirements
+
+- React functional components.
+- Modern JavaScript.
+- Separate reusable components.
+- Separate CSS files where appropriate.
+- Use realistic sample product data.
+- Use suitable product images.
+- Do not implement backend functionality yet.
+- Do not introduce unnecessary dependencies.
+
+### 5. Important instructions
+
+- Inspect existing files before modifying them.
+- Keep the existing Vite configuration working.
+- Write complete working code.
+- Do not leave placeholder sections.
+- Run the application and fix any build errors.
+- At the end, explain which files you created and how the important components work.
+
+Build the homepage as a polished, professional product, not a basic tutorial project.
