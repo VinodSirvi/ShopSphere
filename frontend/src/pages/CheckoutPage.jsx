@@ -1,7 +1,8 @@
 import { useMemo, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { formatPrice } from "../data/products";
 import { Icon, ProductImage } from "../components/Storefront";
+import { checkoutOrder } from "../services/orderApi";
 
 function CheckoutField({
   label,
@@ -35,13 +36,20 @@ function CheckoutField({
   );
 }
 
-export default function CheckoutPage({ items, promoApplied, onPlaceOrder }) {
+export default function CheckoutPage({
+  items,
+  user,
+  promoApplied,
+  onOrderCompleted,
+  onRefreshProducts,
+}) {
+  const navigate = useNavigate();
   const entries = useMemo(() => Object.values(items), [items]);
   const [paymentMethod, setPaymentMethod] = useState("Cash on Delivery");
   const [form, setForm] = useState({
-    fullName: "",
-    email: "",
-    mobile: "",
+    fullName: user?.name || "",
+    email: user?.email || "",
+    mobile: user?.phone || "",
     address: "",
     city: "",
     state: "",
@@ -49,6 +57,8 @@ export default function CheckoutPage({ items, promoApplied, onPlaceOrder }) {
     country: "India",
   });
   const [errors, setErrors] = useState({});
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState("");
 
   const subtotal = entries.reduce(
     (sum, item) => sum + item.product.price * item.quantity,
@@ -62,6 +72,7 @@ export default function CheckoutPage({ items, promoApplied, onPlaceOrder }) {
     const { name, value } = event.target;
     setForm((current) => ({ ...current, [name]: value }));
     if (errors[name]) setErrors((current) => ({ ...current, [name]: "" }));
+    if (submitError) setSubmitError("");
   }
 
   function validate() {
@@ -83,9 +94,9 @@ export default function CheckoutPage({ items, promoApplied, onPlaceOrder }) {
     return Object.keys(nextErrors).length === 0;
   }
 
-  function submitOrder(event) {
+  async function submitOrder(event) {
     event.preventDefault();
-    if (entries.length === 0) return;
+    if (entries.length === 0 || submitting) return;
     if (!validate()) {
       document
         .querySelector('.checkout-field input[aria-invalid="true"]')
@@ -93,19 +104,45 @@ export default function CheckoutPage({ items, promoApplied, onPlaceOrder }) {
       return;
     }
 
-    onPlaceOrder(
-      {
-        fullName: form.fullName.trim(),
-        email: form.email.trim(),
-        mobile: form.mobile.trim(),
-        address: form.address.trim(),
-        city: form.city.trim(),
-        state: form.state.trim(),
-        pinCode: form.pinCode.trim(),
-        country: form.country.trim(),
-      },
-      paymentMethod,
-    );
+    setSubmitting(true);
+    setSubmitError("");
+    try {
+      const createdOrder = await checkoutOrder(
+        {
+          fullName: form.fullName.trim(),
+          email: form.email.trim(),
+          phone: form.mobile.trim(),
+          address: form.address.trim(),
+          city: form.city.trim(),
+          state: form.state.trim(),
+          pinCode: form.pinCode.trim(),
+          country: form.country.trim(),
+        },
+        paymentMethod,
+        promoApplied ? "HELLO15" : null,
+      );
+
+      onOrderCompleted?.(createdOrder);
+      navigate(`/order-success/${encodeURIComponent(createdOrder.orderNumber)}`, {
+        replace: true,
+      });
+    } catch (error) {
+      if (error.fieldErrors) {
+        const mappedFieldErrors = { ...error.fieldErrors };
+        if (mappedFieldErrors.phone && !mappedFieldErrors.mobile) {
+          mappedFieldErrors.mobile = mappedFieldErrors.phone;
+        }
+        setErrors((current) => ({ ...current, ...mappedFieldErrors }));
+      }
+      setSubmitError(
+        error.message || "Could not place your order. Please try again.",
+      );
+      if (error.status === 409) {
+        onRefreshProducts?.();
+      }
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   if (entries.length === 0) {
@@ -348,11 +385,18 @@ export default function CheckoutPage({ items, promoApplied, onPlaceOrder }) {
               <strong>{formatPrice(total)}</strong>
             </div>
           </div>
+          {submitError && (
+            <p className="checkout-submit-error" role="alert">
+              {submitError}
+            </p>
+          )}
           <button
             type="submit"
             className="button button-dark checkout-place-order"
+            disabled={submitting}
           >
-            Place demo order <Icon name="arrow" size={18} />
+            {submitting ? "Placing order…" : "Place demo order"}{" "}
+            {!submitting && <Icon name="arrow" size={18} />}
           </button>
           <p className="checkout-demo-note">
             <Icon name="shield" size={15} /> Demo checkout — no real payment or

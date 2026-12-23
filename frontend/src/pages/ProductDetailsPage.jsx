@@ -40,7 +40,7 @@ function ProductDetailsPage({ products, loading, error, onRetryProducts, onAddTo
           <span className="eyebrow">SHOPSPHERE FINDS</span>
           <h1>We couldn’t load this product.</h1>
           <p>{error}</p>
-          <button type="button" className="button button-dark" onClick={onRetry}>Try again</button>
+          <button type="button" className="button button-dark" onClick={onRetryProducts}>Try again</button>
         </div>
       );
     }

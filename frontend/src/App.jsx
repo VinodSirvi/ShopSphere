@@ -1,13 +1,31 @@
-import { useEffect, useMemo, useState } from "react";
-import { Navigate, Route, Routes, useNavigate } from "react-router-dom";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Link,
+  Navigate,
+  Route,
+  Routes,
+  useLocation,
+  useNavigate,
+} from "react-router-dom";
 import "./App.css";
-import { categories, products } from "./data/products";
+import { categories } from "./data/products";
 import {
   createProduct as createBackendProduct,
   deleteProduct as deleteBackendProduct,
   fetchProducts,
   updateProduct as updateBackendProduct,
 } from "./services/productApi";
+import {
+  addCartItem,
+  getCart,
+  mergeGuestCart,
+  removeCartItem,
+  updateCartItem,
+} from "./services/cartApi";
+import {
+  getAdminOrders,
+  updateOrderStatus as updateBackendOrderStatus,
+} from "./services/orderApi";
 import {
   AnnouncementBar,
   BestSellers,
@@ -25,64 +43,149 @@ import ProductDetailsPage from "./pages/ProductDetailsPage";
 import ShoppingCartPage from "./pages/ShoppingCartPage";
 import CheckoutPage from "./pages/CheckoutPage";
 import OrderSuccessPage from "./pages/OrderSuccessPage";
+import OrderHistoryPage from "./pages/OrderHistoryPage";
 import AuthPage from "./pages/AuthPage";
 import AdminDashboardPage from "./pages/AdminDashboardPage";
 import {
-  clearDemoSession,
-  loadDemoCustomers,
-  loadDemoSession,
-  saveDemoSession,
-} from "./auth/demoAuth";
+  fetchAdminCustomers,
+  fetchCurrentUser,
+  logoutUser,
+} from "./services/authApi";
 
-const ORDERS_KEY = "shopsphere-orders";
+const GUEST_CART_KEY = "shopsphere-cart";
 
-function loadSavedOrders() {
+function readSavedCart() {
   try {
-    const saved = JSON.parse(localStorage.getItem(ORDERS_KEY) || "[]");
-    return Array.isArray(saved) ? saved : [];
-  } catch {
-    return [];
-  }
-}
-
-function loadSavedCart(catalog) {
-  try {
-    const savedCart = JSON.parse(
-      localStorage.getItem("shopsphere-cart") || "{}",
-    );
-    return Object.entries(savedCart).reduce((restored, [productId, item]) => {
-      const product = catalog.find((candidate) => candidate.id === productId);
-      const quantity = typeof item === "object" ? item.quantity : item;
-      if (
-        product &&
-        Number.isInteger(quantity) &&
-        quantity >= 1 &&
-        quantity <= product.stock
-      ) {
-        restored[productId] = { product, quantity };
-      }
-      return restored;
-    }, {});
+    const savedCart = JSON.parse(localStorage.getItem(GUEST_CART_KEY) || "{}");
+    return savedCart && typeof savedCart === "object" && !Array.isArray(savedCart)
+      ? savedCart
+      : {};
   } catch {
     return {};
   }
 }
 
+function cartResponseToMap(cartResponse) {
+  return (cartResponse?.items || []).reduce((acc, item) => {
+    acc[item.product.id] = {
+      product: item.product,
+      quantity: item.quantity,
+    };
+    return acc;
+  }, {});
+}
+
+function extractGuestMergeItems(currentCart, catalog) {
+  const inMemoryEntries = Object.values(currentCart);
+  if (inMemoryEntries.length > 0) {
+    return inMemoryEntries
+      .map((item) => ({
+        productId: item.product?.apiId,
+        quantity: item.quantity,
+      }))
+      .filter(
+        (item) =>
+          Number.isInteger(item.productId) &&
+          item.productId > 0 &&
+          Number.isInteger(item.quantity) &&
+          item.quantity >= 1,
+      );
+  }
+
+  const savedCart = readSavedCart();
+  return Object.entries(savedCart)
+    .map(([productId, item]) => {
+      const quantity = item && typeof item === "object" ? item.quantity : item;
+      const savedApiId =
+        item && typeof item === "object" && Number.isInteger(item.apiId)
+          ? item.apiId
+          : null;
+      const matched = catalog.find(
+        (candidate) =>
+          candidate.id === productId ||
+          (savedApiId != null && candidate.apiId === savedApiId),
+      );
+      return {
+        productId: matched?.apiId ?? savedApiId,
+        quantity,
+      };
+    })
+    .filter(
+      (item) =>
+        Number.isInteger(item.productId) &&
+        item.productId > 0 &&
+        Number.isInteger(item.quantity) &&
+        item.quantity >= 1,
+    );
+}
+
+function reconcileCart(currentCart, apiProducts, savedCart = null) {
+  const nextCart = {};
+  if (savedCart) {
+    Object.entries(savedCart).forEach(([productId, item]) => {
+      const product = apiProducts.find((candidate) => candidate.id === productId);
+      const quantity = item && typeof item === "object" ? item.quantity : item;
+      if (
+        product &&
+        Number.isInteger(quantity) &&
+        quantity >= 1 &&
+        product.stock >= 1
+      ) {
+        nextCart[product.id] = {
+          product,
+          quantity: Math.min(quantity, product.stock),
+        };
+      }
+    });
+  }
+  Object.values(currentCart).forEach((item) => {
+    const matchingProduct = apiProducts.find(
+      (product) =>
+        (product.apiId != null && product.apiId === item.product.apiId) ||
+        product.id === item.product.id ||
+        product.name.toLowerCase() === item.product.name.toLowerCase(),
+    );
+    if (!matchingProduct || matchingProduct.stock < 1) return;
+    nextCart[matchingProduct.id] = {
+      product: matchingProduct,
+      quantity: Math.min(item.quantity, matchingProduct.stock),
+    };
+  });
+  return nextCart;
+}
+
 function App() {
   const navigate = useNavigate();
+  const location = useLocation();
   const [query, setQuery] = useState("");
   const [activeCategory, setActiveCategory] = useState("All");
-  const [productList, setProductList] = useState(products);
+  const [productList, setProductList] = useState([]);
   const [productsLoading, setProductsLoading] = useState(true);
   const [productsError, setProductsError] = useState("");
-  const [cart, setCart] = useState(() => loadSavedCart(productList));
-  const [orders, setOrders] = useState(loadSavedOrders);
+  const [productsReady, setProductsReady] = useState(false);
+  const [cart, setCart] = useState({});
+  const [guestCartHydrated, setGuestCartHydrated] = useState(false);
+  const guestCartHydratedRef = useRef(false);
+  const userRef = useRef(null);
+  const syncedServerCartUserIdRef = useRef(null);
+  const mergedForAuthSessionRef = useRef(false);
+  const productsRequestRef = useRef(0);
+  const isMountedRef = useRef(true);
+  const [orders, setOrders] = useState([]);
+  const [ordersLoading, setOrdersLoading] = useState(false);
+  const [ordersError, setOrdersError] = useState("");
   const [cartOpen, setCartOpen] = useState(false);
-  const [user, setUser] = useState(loadDemoSession);
+  const [user, setUser] = useState(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [customers, setCustomers] = useState([]);
+  const [customersLoading, setCustomersLoading] = useState(false);
+  const [customersError, setCustomersError] = useState("");
   const [promoApplied, setPromoApplied] = useState(
     () => localStorage.getItem("shopsphere-promo") === "HELLO15",
   );
   const [toast, setToast] = useState({ message: "", type: "success" });
+  const customersRequestRef = useRef(0);
+  const ordersRequestRef = useRef(0);
 
   const filteredProducts = useMemo(() => {
     const normalizedQuery = query.trim().toLowerCase();
@@ -102,40 +205,70 @@ function App() {
   );
 
   useEffect(() => {
+    userRef.current = user;
+  }, [user]);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  const applyFetchedProducts = useCallback((apiProducts) => {
+    setProductList(apiProducts);
+    setProductsError("");
+    setProductsReady(true);
+    if (!userRef.current && guestCartHydratedRef.current) {
+      setCart((currentCart) => reconcileCart(currentCart, apiProducts));
+    }
+  }, []);
+
+  const loadProducts = useCallback(() => {
+    const requestId = ++productsRequestRef.current;
+    setProductsLoading(true);
+    setProductsError("");
+    fetchProducts()
+      .then((apiProducts) => {
+        if (!isMountedRef.current || requestId !== productsRequestRef.current) {
+          return;
+        }
+        applyFetchedProducts(apiProducts);
+      })
+      .catch((error) => {
+        if (!isMountedRef.current || requestId !== productsRequestRef.current) {
+          return;
+        }
+        setProductsError(error.message);
+      })
+      .finally(() => {
+        if (!isMountedRef.current || requestId !== productsRequestRef.current) {
+          return;
+        }
+        setProductsLoading(false);
+      });
+  }, [applyFetchedProducts]);
+
+  useEffect(() => {
+    const requestId = ++productsRequestRef.current;
     let active = true;
     fetchProducts()
       .then((apiProducts) => {
-        if (!active) return;
-        setProductList(apiProducts);
-        setProductsError("");
-        setCart((currentCart) => {
-          const nextCart = {};
-          Object.values(currentCart).forEach((item) => {
-            const matchingProduct = apiProducts.find(
-              (product) =>
-                product.id === item.product.id ||
-                product.name.toLowerCase() === item.product.name.toLowerCase(),
-            );
-            const product = matchingProduct || item.product;
-            if (product.stock < 1) return;
-            nextCart[product.id] = {
-              product,
-              quantity: Math.min(item.quantity, product.stock),
-            };
-          });
-          return nextCart;
-        });
+        if (!active || requestId !== productsRequestRef.current) return;
+        applyFetchedProducts(apiProducts);
       })
       .catch((error) => {
-        if (active) setProductsError(error.message);
+        if (!active || requestId !== productsRequestRef.current) return;
+        setProductsError(error.message);
       })
       .finally(() => {
-        if (active) setProductsLoading(false);
+        if (!active || requestId !== productsRequestRef.current) return;
+        setProductsLoading(false);
       });
     return () => {
       active = false;
     };
-  }, []);
+  }, [applyFetchedProducts]);
 
   useEffect(() => {
     if (!cartOpen) return undefined;
@@ -168,45 +301,235 @@ function App() {
   }, [promoApplied]);
 
   useEffect(() => {
-    const storedItems = Object.values(cart).reduce((saved, item) => {
-      saved[item.product.id] = { quantity: item.quantity };
-      return saved;
-    }, {});
-    localStorage.setItem("shopsphere-cart", JSON.stringify(storedItems));
-  }, [cart]);
+    if (authLoading) return undefined;
+
+    if (!user) {
+      if (!productsReady || guestCartHydratedRef.current) return undefined;
+      guestCartHydratedRef.current = true;
+      setCart((currentCart) =>
+        reconcileCart(currentCart, productList, readSavedCart()),
+      );
+      setGuestCartHydrated(true);
+      return undefined;
+    }
+
+    if (syncedServerCartUserIdRef.current === user.id) {
+      return undefined;
+    }
+    syncedServerCartUserIdRef.current = user.id;
+
+    let active = true;
+    getCart()
+      .then((serverCart) => {
+        if (!active) return;
+        setCart(cartResponseToMap(serverCart));
+        if (serverCart.notices.length > 0) {
+          setToast({ message: serverCart.notices[0], type: "error" });
+        }
+      })
+      .catch((error) => {
+        if (!active) return;
+        setToast({ message: error.message, type: "error" });
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [authLoading, productsReady, productList, user]);
 
   useEffect(() => {
-    localStorage.setItem(ORDERS_KEY, JSON.stringify(orders));
-  }, [orders]);
+    if (authLoading || user || !guestCartHydrated) return;
+    const storedItems = Object.values(cart).reduce((saved, item) => {
+      saved[item.product.id] = {
+        quantity: item.quantity,
+        ...(item.product.apiId != null ? { apiId: item.product.apiId } : {}),
+      };
+      return saved;
+    }, {});
+    localStorage.setItem(GUEST_CART_KEY, JSON.stringify(storedItems));
+  }, [authLoading, cart, guestCartHydrated, user]);
+
+  useEffect(() => {
+    let active = true;
+    fetchCurrentUser()
+      .then(({ user: currentUser }) => {
+        if (!active) return;
+        setUser(currentUser);
+        if (currentUser?.role === "ADMIN") {
+          setCustomersLoading(true);
+          setOrdersLoading(true);
+        }
+      })
+      .finally(() => {
+        if (active) setAuthLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const loadCustomers = useCallback(() => {
+    const requestId = ++customersRequestRef.current;
+    setCustomersLoading(true);
+    setCustomersError("");
+    fetchAdminCustomers()
+      .then((apiCustomers) => {
+        if (!isMountedRef.current || requestId !== customersRequestRef.current) {
+          return;
+        }
+        setCustomers(apiCustomers);
+      })
+      .catch((error) => {
+        if (!isMountedRef.current || requestId !== customersRequestRef.current) {
+          return;
+        }
+        setCustomersError(error.message);
+      })
+      .finally(() => {
+        if (!isMountedRef.current || requestId !== customersRequestRef.current) {
+          return;
+        }
+        setCustomersLoading(false);
+      });
+  }, []);
+
+  const loadAdminOrders = useCallback(() => {
+    const requestId = ++ordersRequestRef.current;
+    setOrdersLoading(true);
+    setOrdersError("");
+    getAdminOrders()
+      .then((apiOrders) => {
+        if (!isMountedRef.current || requestId !== ordersRequestRef.current) {
+          return;
+        }
+        setOrders(apiOrders);
+      })
+      .catch((error) => {
+        if (!isMountedRef.current || requestId !== ordersRequestRef.current) {
+          return;
+        }
+        setOrdersError(error.message);
+      })
+      .finally(() => {
+        if (!isMountedRef.current || requestId !== ordersRequestRef.current) {
+          return;
+        }
+        setOrdersLoading(false);
+      });
+  }, []);
+
+  useEffect(() => {
+    if (user?.role !== "ADMIN") return undefined;
+    const customerReqId = ++customersRequestRef.current;
+    const orderReqId = ++ordersRequestRef.current;
+    let active = true;
+
+    fetchAdminCustomers()
+      .then((apiCustomers) => {
+        if (!active || customerReqId !== customersRequestRef.current) return;
+        setCustomers(apiCustomers);
+        setCustomersError("");
+      })
+      .catch((error) => {
+        if (!active || customerReqId !== customersRequestRef.current) return;
+        setCustomersError(error.message);
+      })
+      .finally(() => {
+        if (!active || customerReqId !== customersRequestRef.current) return;
+        setCustomersLoading(false);
+      });
+
+    getAdminOrders()
+      .then((apiOrders) => {
+        if (!active || orderReqId !== ordersRequestRef.current) return;
+        setOrders(apiOrders);
+        setOrdersError("");
+      })
+      .catch((error) => {
+        if (!active || orderReqId !== ordersRequestRef.current) return;
+        setOrdersError(error.message);
+      })
+      .finally(() => {
+        if (!active || orderReqId !== ordersRequestRef.current) return;
+        setOrdersLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [user]);
 
   function showMessage(message, type = "success") {
     setToast({ message, type });
   }
 
-  function completeAuthentication(authenticatedUser, remember) {
-    saveDemoSession(authenticatedUser, remember);
+  async function completeAuthentication(authenticatedUser) {
+    userRef.current = authenticatedUser;
+    syncedServerCartUserIdRef.current = authenticatedUser?.id ?? null;
     setUser(authenticatedUser);
+    if (authenticatedUser?.role === "ADMIN") {
+      setCustomersLoading(true);
+      setCustomersError("");
+      setOrdersLoading(true);
+      setOrdersError("");
+    } else {
+      setCustomers([]);
+      setCustomersError("");
+      setCustomersLoading(false);
+      setOrders([]);
+      setOrdersError("");
+      setOrdersLoading(false);
+    }
+
+    if (authenticatedUser && !mergedForAuthSessionRef.current) {
+      mergedForAuthSessionRef.current = true;
+      const guestItems = extractGuestMergeItems(cart, productList);
+      try {
+        const syncedCart =
+          guestItems.length > 0
+            ? await mergeGuestCart(guestItems)
+            : await getCart();
+        localStorage.removeItem(GUEST_CART_KEY);
+        guestCartHydratedRef.current = false;
+        setGuestCartHydrated(false);
+        setCart(cartResponseToMap(syncedCart));
+        if (syncedCart.notices.length > 0) {
+          showMessage(syncedCart.notices[0], "error");
+          return;
+        }
+      } catch (error) {
+        showMessage(
+          error.message || `Welcome, ${authenticatedUser.name}.`,
+          "error",
+        );
+        return;
+      }
+    }
+
     showMessage(`Welcome, ${authenticatedUser.name}.`, "success");
   }
 
   function reconcileCartWithProduct(updatedProduct) {
     setCart((currentCart) => {
       const currentItem = currentCart[updatedProduct.id] || Object.values(currentCart).find(
-        (item) => item.product.apiId === updatedProduct.apiId,
+        (item) =>
+          item.product.apiId != null &&
+          item.product.apiId === updatedProduct.apiId,
       );
       if (!currentItem) return currentCart;
-      if (updatedProduct.stock < 1) {
-        const nextCart = { ...currentCart };
+      const nextCart = { ...currentCart };
+      if (currentItem.product.id !== updatedProduct.id) {
         delete nextCart[currentItem.product.id];
+      }
+      if (updatedProduct.stock < 1) {
+        delete nextCart[updatedProduct.id];
         return nextCart;
       }
-      return {
-        ...currentCart,
-        [updatedProduct.id]: {
-          product: updatedProduct,
-          quantity: Math.min(currentItem.quantity, updatedProduct.stock),
-        },
+      nextCart[updatedProduct.id] = {
+        product: updatedProduct,
+        quantity: Math.min(currentItem.quantity, updatedProduct.stock),
       };
+      return nextCart;
     });
   }
 
@@ -230,22 +553,56 @@ function App() {
     setProductList((current) => current.filter((item) => item.apiId !== product.apiId));
     setCart((current) => {
       const next = { ...current };
-      delete next[product.id];
+      Object.entries(next).forEach(([id, item]) => {
+        if (
+          id === product.id ||
+          (product.apiId != null && item.product.apiId === product.apiId)
+        ) {
+          delete next[id];
+        }
+      });
       return next;
     });
   }
 
-  function saveOrders(nextOrders) {
-    setOrders(nextOrders);
-  }
-
-  function logOut() {
-    clearDemoSession();
+  async function logOut() {
+    try {
+      await logoutUser();
+    } catch {
+      // Clear local UI state even if the server session is already gone.
+    }
+    userRef.current = null;
+    syncedServerCartUserIdRef.current = null;
+    mergedForAuthSessionRef.current = false;
+    guestCartHydratedRef.current = true;
+    localStorage.removeItem(GUEST_CART_KEY);
+    setGuestCartHydrated(true);
     setUser(null);
+    setCart({});
+    setOrders([]);
+    setOrdersError("");
+    setOrdersLoading(false);
+    setPromoApplied(false);
+    setCustomers([]);
+    setCustomersError("");
+    setCustomersLoading(false);
     showMessage("You’ve been logged out.", "success");
   }
 
-  function addToCart(product, requestedQuantity = 1) {
+  async function updateAdminOrderStatus(orderNumber, status) {
+    const updatedOrder = await updateBackendOrderStatus(orderNumber, status);
+    setOrders((current) =>
+      current.map((order) =>
+        order.orderNumber === updatedOrder.orderNumber ? updatedOrder : order,
+      ),
+    );
+    if (updatedOrder.apiStatus === "CANCELLED") {
+      loadProducts();
+    }
+    return updatedOrder;
+  }
+
+  async function addToCart(product, requestedQuantity = 1) {
     if (!Number.isInteger(requestedQuantity) || requestedQuantity < 1) {
       showMessage("Please choose a valid quantity.", "error");
       return false;
@@ -262,6 +619,25 @@ function App() {
         "error",
       );
       return false;
+    }
+
+    if (userRef.current) {
+      if (product.apiId == null) {
+        showMessage("This product cannot be added right now.", "error");
+        return false;
+      }
+      try {
+        const updatedCart = await addCartItem(product.apiId, requestedQuantity);
+        setCart(cartResponseToMap(updatedCart));
+        showMessage(
+          `${requestedQuantity} × ${product.name} added to your bag.`,
+          "success",
+        );
+        return true;
+      } catch (error) {
+        showMessage(error.message, "error");
+        return false;
+      }
     }
 
     setCart((currentCart) => {
@@ -281,7 +657,7 @@ function App() {
     return true;
   }
 
-  function changeQuantity(product, quantity) {
+  async function changeQuantity(product, quantity) {
     if (
       !Number.isInteger(quantity) ||
       quantity < 1 ||
@@ -290,6 +666,18 @@ function App() {
       showMessage(`Choose a quantity between 1 and ${product.stock}.`, "error");
       return;
     }
+
+    if (userRef.current) {
+      if (product.apiId == null) return;
+      try {
+        const updatedCart = await updateCartItem(product.apiId, quantity);
+        setCart(cartResponseToMap(updatedCart));
+      } catch (error) {
+        showMessage(error.message, "error");
+      }
+      return;
+    }
+
     setCart((currentCart) => ({
       ...currentCart,
       [product.id]: currentCart[product.id]
@@ -298,7 +686,19 @@ function App() {
     }));
   }
 
-  function removeFromCart(product) {
+  async function removeFromCart(product) {
+    if (userRef.current) {
+      if (product.apiId == null) return;
+      try {
+        const updatedCart = await removeCartItem(product.apiId);
+        setCart(cartResponseToMap(updatedCart));
+        showMessage(`${product.name} removed from your bag.`, "success");
+      } catch (error) {
+        showMessage(error.message, "error");
+      }
+      return;
+    }
+
     setCart((currentCart) => {
       const nextCart = { ...currentCart };
       delete nextCart[product.id];
@@ -363,58 +763,14 @@ function App() {
     return valid;
   }
 
-  function placeDemoOrder(customer, paymentMethod) {
-    const entries = Object.values(cart);
-    if (entries.length === 0) return null;
-
-    const subtotal = entries.reduce(
-      (sum, item) => sum + item.product.price * item.quantity,
-      0,
-    );
-    const discount = promoApplied ? subtotal * 0.15 : 0;
-    const shipping = subtotal >= 75 ? 0 : 8.95;
-    const total = Math.max(0, subtotal - discount + shipping);
-    const orderId = `SS-${globalThis.crypto?.randomUUID?.().slice(0, 8).toUpperCase() || `${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`}`;
-
-    const order = {
-      id: orderId,
-      createdAt: new Date().toISOString(),
-      customer,
-      paymentMethod,
-      status: "Processing",
-      items: entries.map(({ product, quantity }) => ({
-        id: product.id,
-        name: product.name,
-        category: product.category,
-        image: product.image,
-        imageAlt: product.imageAlt,
-        color: product.color,
-        price: product.price,
-        quantity,
-      })),
-      subtotal,
-      shipping,
-      discount,
-      total,
-    };
-
-    try {
-      const nextOrders = [order, ...orders].slice(0, 100);
-      localStorage.setItem("shopsphere-last-order", JSON.stringify(order));
-      localStorage.setItem(ORDERS_KEY, JSON.stringify(nextOrders));
-      setOrders(nextOrders);
-    } catch {
-      showMessage(
-        "We couldn’t save your demo order. Your cart is unchanged; please try again.",
-        "error",
-      );
-      return null;
-    }
-
+  function handleOrderCompleted(createdOrder) {
     setCart({});
     setPromoApplied(false);
-    navigate(`/order-success/${orderId}`);
-    return order;
+    localStorage.removeItem(GUEST_CART_KEY);
+    if (userRef.current?.role === "ADMIN") {
+      setOrders((current) => [createdOrder, ...current]);
+    }
+    loadProducts();
   }
 
   return (
@@ -452,24 +808,19 @@ function App() {
                 onDetails={(product) => navigate(`/product/${product.id}`)}
                 loading={productsLoading}
                 error={productsError}
-                onRetry={() => {
-                  setProductsLoading(true);
-                  setProductsError("");
-                  fetchProducts()
-                    .then(setProductList)
-                    .catch((error) => setProductsError(error.message))
-                    .finally(() => setProductsLoading(false));
-                }}
+                onRetry={loadProducts}
               />
               <OfferBanner onShopClick={resetShopView} />
-              <BestSellers
+              {productList.length > 0 && (
+                <BestSellers
                   products={[...productList]
-                  .sort((first, second) => second.rating - first.rating)
-                  .slice(0, 4)}
-                onAdd={addToCart}
-                onDetails={(product) => navigate(`/product/${product.id}`)}
-                onShopClick={resetShopView}
-              />
+                    .sort((first, second) => second.rating - first.rating)
+                    .slice(0, 4)}
+                  onAdd={addToCart}
+                  onDetails={(product) => navigate(`/product/${product.id}`)}
+                  onShopClick={resetShopView}
+                />
+              )}
               <Newsletter onMessage={showMessage} />
             </>
           }
@@ -489,40 +840,87 @@ function App() {
         <Route
           path="/admin"
           element={
-            <AdminDashboardPage
-              products={productList}
-              orders={orders}
-              customers={loadDemoCustomers()}
-              productsLoading={productsLoading}
-              productsError={productsError}
-              onRetryProducts={() => {
-                setProductsLoading(true);
-                setProductsError("");
-                fetchProducts()
-                  .then(setProductList)
-                  .catch((error) => setProductsError(error.message))
-                  .finally(() => setProductsLoading(false));
-              }}
-              onCreateProduct={createCatalogProduct}
-              onUpdateProduct={updateCatalogProduct}
-              onDeleteProduct={deleteCatalogProduct}
-              onUpdateOrders={setOrders}
-              user={user}
-            />
+            authLoading ? (
+              <div className="section-wrap product-load-state" role="status">
+                Checking your session…
+              </div>
+            ) : !user ? (
+              <Navigate
+                to={`/login?redirect=${encodeURIComponent("/admin")}`}
+                replace
+              />
+            ) : user.role !== "ADMIN" ? (
+              <div className="order-success-page section-wrap">
+                <div className="order-success-card">
+                  <span className="eyebrow">ACCESS RESTRICTED</span>
+                  <h1>Admin access required.</h1>
+                  <p>
+                    Your account does not have permission to open the ShopSphere
+                    admin dashboard.
+                  </p>
+                  <Link className="button button-dark" to="/">
+                    Back to shopping
+                  </Link>
+                </div>
+              </div>
+            ) : (
+              <AdminDashboardPage
+                products={productList}
+                orders={orders}
+                ordersLoading={ordersLoading}
+                ordersError={ordersError}
+                onRetryOrders={loadAdminOrders}
+                onUpdateOrderStatus={updateAdminOrderStatus}
+                customers={customers}
+                customersLoading={customersLoading}
+                customersError={customersError}
+                onRetryCustomers={loadCustomers}
+                productsLoading={productsLoading}
+                productsError={productsError}
+                onRetryProducts={loadProducts}
+                onCreateProduct={createCatalogProduct}
+                onUpdateProduct={updateCatalogProduct}
+                onDeleteProduct={deleteCatalogProduct}
+                user={user}
+              />
+            )
           }
         />
         <Route
           path="/checkout"
           element={
-            user ? (
+            authLoading ? (
+              <div className="section-wrap product-load-state" role="status">
+                Checking your session…
+              </div>
+            ) : user ? (
               <CheckoutPage
                 items={cart}
+                user={user}
                 promoApplied={promoApplied}
-                onPlaceOrder={placeDemoOrder}
+                onOrderCompleted={handleOrderCompleted}
+                onRefreshProducts={loadProducts}
               />
             ) : (
               <Navigate
                 to={`/login?redirect=${encodeURIComponent("/checkout")}`}
+                replace
+              />
+            )
+          }
+        />
+        <Route
+          path="/orders"
+          element={
+            authLoading ? (
+              <div className="section-wrap product-load-state" role="status">
+                Checking your session…
+              </div>
+            ) : user ? (
+              <OrderHistoryPage />
+            ) : (
+              <Navigate
+                to={`/login?redirect=${encodeURIComponent("/orders")}`}
                 replace
               />
             )
@@ -540,7 +938,23 @@ function App() {
           path="/forgot-password"
           element={<AuthPage mode="forgot" user={user} onAuthenticated={completeAuthentication} />}
         />
-        <Route path="/order-success/:orderId" element={<OrderSuccessPage />} />
+        <Route
+          path="/order-success/:orderId"
+          element={
+            authLoading ? (
+              <div className="section-wrap product-load-state" role="status">
+                Checking your session…
+              </div>
+            ) : user ? (
+              <OrderSuccessPage />
+            ) : (
+              <Navigate
+                to={`/login?redirect=${encodeURIComponent(location.pathname)}`}
+                replace
+              />
+            )
+          }
+        />
         <Route
           path="/product/:productId"
           element={
@@ -548,17 +962,10 @@ function App() {
               products={productList}
               loading={productsLoading}
               error={productsError}
-              onRetryProducts={() => {
-                setProductsLoading(true);
-                setProductsError("");
-                fetchProducts()
-                  .then(setProductList)
-                  .catch((error) => setProductsError(error.message))
-                  .finally(() => setProductsLoading(false));
-              }}
+              onRetryProducts={loadProducts}
               onAddToCart={addToCart}
-              onBuyNow={(product, quantity) => {
-                if (addToCart(product, quantity)) setCartOpen(true);
+              onBuyNow={async (product, quantity) => {
+                if (await addToCart(product, quantity)) setCartOpen(true);
               }}
             />
           }

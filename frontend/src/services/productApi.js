@@ -1,6 +1,7 @@
 import { imageUrl, products as seedProducts } from "../data/products";
+import { API_ORIGIN, authFetch } from "./authApi";
 
-const API_BASE_URL = `${import.meta.env.VITE_API_BASE_URL || "http://localhost:8080"}/api/products`;
+const API_BASE_URL = `${API_ORIGIN}/api/products`;
 
 function getSeedProduct(apiProduct) {
   return seedProducts.find(
@@ -47,9 +48,11 @@ export function mapApiProduct(apiProduct) {
 }
 
 function toApiProduct(product) {
-  const discount = product.oldPrice && product.oldPrice > product.price
+  const discount = product.oldPrice != null && product.oldPrice > product.price
     ? Number((((product.oldPrice - product.price) / product.oldPrice) * 100).toFixed(2))
-    : Number(product.discount || 0);
+    : product.oldPrice === null
+      ? 0
+      : Number(product.discount || 0);
   return {
     name: product.name,
     description: product.description,
@@ -67,13 +70,7 @@ function toApiProduct(product) {
 async function request(path = "", options = {}) {
   let response;
   try {
-    response = await fetch(`${API_BASE_URL}${path}`, {
-      ...options,
-      headers: {
-        ...(options.body ? { "Content-Type": "application/json" } : {}),
-        ...options.headers,
-      },
-    });
+    response = await authFetch(`${API_BASE_URL}${path}`, options);
   } catch {
     throw new Error("Could not reach the ShopSphere product API. Check that the backend is running on port 8080 and CORS is enabled.");
   }

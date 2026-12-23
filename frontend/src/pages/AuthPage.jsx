@@ -1,10 +1,7 @@
 import { useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { Icon } from "../components/Storefront";
-import {
-  authenticateDemoUser,
-  registerDemoUser,
-} from "../auth/demoAuth";
+import { loginUser, registerUser } from "../services/authApi";
 
 const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -84,7 +81,7 @@ export default function AuthPage({ mode, user, onAuthenticated }) {
     if (!validate()) return;
 
     if (isForgot) {
-      setMessage("Password reset is not available in demo mode. No email was sent.");
+      setMessage("Password reset is not available yet. No email was sent.");
       return;
     }
 
@@ -92,20 +89,28 @@ export default function AuthPage({ mode, user, onAuthenticated }) {
     setMessage("");
     try {
       const result = isSignup
-        ? await registerDemoUser({
-            name: form.name,
-            email: form.email,
-            phone: form.phone,
+        ? await registerUser({
+            name: form.name.trim(),
+            email: form.email.trim(),
+            phone: form.phone.trim(),
             password: form.password,
+            remember: true,
           })
-        : await authenticateDemoUser(form.email, form.password);
+        : await loginUser({
+            email: form.email.trim(),
+            password: form.password,
+            remember,
+          });
 
       if (result.error) {
+        if (result.fieldErrors) {
+          setErrors((current) => ({ ...current, ...result.fieldErrors }));
+        }
         setMessage(result.error);
         return;
       }
 
-      onAuthenticated(result.user, isSignup || remember);
+      await onAuthenticated(result.user);
       navigate(destination, { replace: true });
     } finally {
       setSubmitting(false);
@@ -147,9 +152,9 @@ export default function AuthPage({ mode, user, onAuthenticated }) {
         <h1>{title}</h1>
         <p className="auth-intro">
           {isSignup
-            ? "Create a demo account to keep your good finds close."
+            ? "Create an account to keep your good finds close."
             : isForgot
-              ? "Enter your email to check the demo password reset flow."
+              ? "Enter your email to check password reset availability."
               : "Sign in to continue with your ShopSphere order."}
         </p>
 
@@ -270,7 +275,7 @@ export default function AuthPage({ mode, user, onAuthenticated }) {
         ) : (
           <p className="auth-switch"><Link to={`/login${redirectTarget ? `?redirect=${encodeURIComponent(redirectTarget)}` : ""}`}>Back to log in</Link></p>
         )}
-        <p className="auth-demo-note">Demo authentication is stored in this browser only. Do not reuse a real password.</p>
+        <p className="auth-demo-note">Your password is encrypted with BCrypt on our server and sessions use HttpOnly cookies.</p>
       </section>
     </div>
   );

@@ -72,7 +72,7 @@ function AdminProductForm({ initialProduct, categories, onClose, onSave }) {
     const stock = Number(form.stock);
     const rating = Number(form.rating);
     const reviews = Number(form.reviews);
-    const oldPrice = form.oldPrice === "" ? null : Number(form.oldPrice);
+    const oldPrice = form.oldPrice === "" || form.oldPrice == null ? null : Number(form.oldPrice);
     if (!form.name.trim() || !form.description.trim() || !form.image.trim()) {
       setError("Name, image ID, and description are required.");
       return;
@@ -91,6 +91,10 @@ function AdminProductForm({ initialProduct, categories, onClose, onSave }) {
     }
     setSaving(true);
     setError("");
+    const discount =
+      oldPrice !== null && oldPrice > price
+        ? Number((((oldPrice - price) / oldPrice) * 100).toFixed(2))
+        : 0;
     try {
       await onSave({
         ...form,
@@ -98,6 +102,7 @@ function AdminProductForm({ initialProduct, categories, onClose, onSave }) {
         category: form.category.trim(),
         price,
         oldPrice,
+        discount,
         rating,
         reviews,
         stock,
@@ -164,13 +169,33 @@ function MiniChart({ title, points, valueKey, formatValue, color = "olive" }) {
   );
 }
 
-export default function AdminDashboardPage({ products, orders, customers, productsLoading, productsError, onRetryProducts, onCreateProduct, onUpdateProduct, onDeleteProduct, onUpdateOrders, user }) {
+export default function AdminDashboardPage({
+  products,
+  orders,
+  ordersLoading = false,
+  ordersError = "",
+  onRetryOrders,
+  onUpdateOrderStatus,
+  customers,
+  customersLoading = false,
+  customersError = "",
+  onRetryCustomers,
+  productsLoading,
+  productsError,
+  onRetryProducts,
+  onCreateProduct,
+  onUpdateProduct,
+  onDeleteProduct,
+  user,
+}) {
   const [section, setSection] = useState("Overview");
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("All statuses");
   const [productModal, setProductModal] = useState(null);
   const [viewProduct, setViewProduct] = useState(null);
   const [notice, setNotice] = useState("");
+  const [orderActionError, setOrderActionError] = useState("");
+  const [updatingOrderId, setUpdatingOrderId] = useState("");
   const [profile, setProfile] = useState(() => readAdminProfile(user));
   const [settingsSaved, setSettingsSaved] = useState(false);
 
@@ -178,7 +203,7 @@ export default function AdminDashboardPage({ products, orders, customers, produc
   const lowStock = products.filter((product) => product.stock <= Number(profile.lowStockThreshold ?? 5));
   const filteredProducts = products.filter((product) => `${product.name} ${product.category}`.toLowerCase().includes(search.toLowerCase()));
   const filteredOrders = orders.filter((order) => {
-    const matchesSearch = `${order.id} ${order.customer?.fullName || ""} ${order.paymentMethod || ""}`.toLowerCase().includes(search.toLowerCase());
+    const matchesSearch = `${order.id} ${order.customer?.fullName || ""} ${order.customer?.email || ""} ${order.paymentMethod || ""}`.toLowerCase().includes(search.toLowerCase());
     const matchesStatus = statusFilter === "All statuses" || (order.status || "Processing") === statusFilter;
     return matchesSearch && matchesStatus;
   });
@@ -225,9 +250,25 @@ export default function AdminDashboardPage({ products, orders, customers, produc
     }
   }
 
-  function updateStatus(orderId, status) {
-    onUpdateOrders(orders.map((order) => order.id === orderId ? { ...order, status } : order));
-    setNotice(`Order ${orderId} marked ${status.toLowerCase()}.`);
+  async function updateStatus(orderId, status) {
+    setUpdatingOrderId(orderId);
+    setOrderActionError("");
+    setNotice("");
+    try {
+      const updated = await onUpdateOrderStatus(orderId, status);
+      const statusLabel = updated?.status || status;
+      setNotice(
+        updated?.status === "Cancelled"
+          ? `Order ${orderId} marked cancelled and stock restored.`
+          : `Order ${orderId} marked ${statusLabel.toLowerCase()}.`,
+      );
+    } catch (error) {
+      setOrderActionError(
+        error.message || `Could not update status for order ${orderId}.`,
+      );
+    } finally {
+      setUpdatingOrderId("");
+    }
   }
 
   function saveProfile(event) {
@@ -244,9 +285,9 @@ export default function AdminDashboardPage({ products, orders, customers, produc
 
   const metrics = [
     { label: "Products", value: products.length, note: `${lowStock.length} at or below low-stock threshold`, tone: "olive" },
-    { label: "Orders", value: orders.length, note: `${orders.filter((order) => (order.status || "Processing") === "Processing").length} processing`, tone: "clay" },
-    { label: "Customers", value: customers.length, note: "Registered demo accounts", tone: "sage" },
-    { label: "Demo revenue", value: formatPrice(revenue), note: "Excludes cancelled orders", tone: "gold" },
+    { label: "Orders", value: ordersLoading && !orders.length ? "…" : orders.length, note: `${orders.filter((order) => (order.status || "Processing") === "Processing").length} processing`, tone: "clay" },
+    { label: "Customers", value: customersLoading && !customers.length ? "…" : customers.length, note: "Registered customer accounts", tone: "sage" },
+    { label: "Revenue", value: ordersLoading && !orders.length ? "…" : formatPrice(revenue), note: "Excludes cancelled orders", tone: "gold" },
   ];
 
   return (
@@ -255,28 +296,31 @@ export default function AdminDashboardPage({ products, orders, customers, produc
         <a className="admin-brand" href="/" aria-label="ShopSphere home"><span className="brand-mark">S<span>.</span></span><span>ShopSphere<small>STUDIO ADMIN</small></span></a>
         <span className="admin-sidebar-label">WORKSPACE</span>
         <nav className="admin-nav" aria-label="Admin sections">
-          {sections.map((item, index) => <button type="button" key={item} className={section === item ? "active" : ""} onClick={() => { setSection(item); setSearch(""); setNotice(""); }}><span className="admin-nav-number">0{index + 1}</span>{item}{item === "Orders" && <span className="admin-nav-count">{orders.length}</span>}</button>)}
+          {sections.map((item, index) => <button type="button" key={item} className={section === item ? "active" : ""} onClick={() => { setSection(item); setSearch(""); setNotice(""); setOrderActionError(""); }}><span className="admin-nav-number">0{index + 1}</span>{item}{item === "Orders" && <span className="admin-nav-count">{orders.length}</span>}</button>)}
         </nav>
-        <div className="admin-sidebar-bottom"><span className="admin-status-dot" /> DEMO MODE · LOCAL BROWSER DATA</div>
+        <div className="admin-sidebar-bottom"><span className="admin-status-dot" /> LIVE SPRING BOOT API · ORDERS &amp; CATALOG</div>
       </aside>
 
       <main className="admin-main">
         <header className="admin-topbar">
           <div><span className="admin-eyebrow">SHOPSPHERE / ADMIN</span><h1>{section === "Overview" ? "Good morning, " : ""}<em>{section === "Overview" ? (user?.name?.split(" ")[0] || "Admin") : section}</em></h1></div>
-          <div className="admin-topbar-user"><span className="admin-avatar">{(user?.name || profile.name || "A").slice(0, 1).toUpperCase()}</span><span><strong>{user?.name || profile.name}</strong><small>Demo administrator</small></span></div>
+          <div className="admin-topbar-user"><span className="admin-avatar">{(user?.name || profile.name || "A").slice(0, 1).toUpperCase()}</span><span><strong>{user?.name || profile.name}</strong><small>{user?.role === "ADMIN" ? "Administrator" : "Demo administrator"}</small></span></div>
         </header>
 
         {notice && <div className="admin-notice" role="status"><Icon name="check" size={16} />{notice}<button type="button" onClick={() => setNotice("")} aria-label="Dismiss notice"><Icon name="close" size={14} /></button></div>}
-        <div className="admin-demo-note"><Icon name="shield" size={15} /> Demo dashboard only. Browser storage is not secure admin authentication.</div>
+        <div className="admin-demo-note"><Icon name="shield" size={15} /> Auth, products, orders, and customers use the Spring Boot API. Workspace preferences are stored locally in this browser.</div>
         {productsError && <div className="admin-api-error" role="alert"><span>{productsError}</span><button type="button" className="admin-secondary-button" onClick={onRetryProducts}>Retry product API</button></div>}
+        {ordersError && <div className="admin-api-error" role="alert"><span>{ordersError}</span><button type="button" className="admin-secondary-button" onClick={onRetryOrders}>Retry orders API</button></div>}
+        {orderActionError && <div className="admin-api-error" role="alert"><span>{orderActionError}</span><button type="button" className="admin-secondary-button" onClick={() => setOrderActionError("")}>Dismiss</button></div>}
+        {customersError && section === "Customers" && <div className="admin-api-error" role="alert"><span>{customersError}</span><button type="button" className="admin-secondary-button" onClick={onRetryCustomers}>Retry customers API</button></div>}
 
         {section === "Overview" && (
           <>
             <div className="admin-metrics-grid">{metrics.map((metric) => <MetricCard key={metric.label} {...metric} />)}</div>
             <div className="admin-overview-grid">
-              <MiniChart title="Demo sales" points={chartPoints} valueKey="sales" formatValue={formatPrice} />
+              <MiniChart title="Sales" points={chartPoints} valueKey="sales" formatValue={formatPrice} />
               <MiniChart title="Orders placed" points={chartPoints} valueKey="orders" formatValue={(value) => String(value)} color="clay" />
-              <section className="admin-panel admin-recent-panel"><div className="admin-panel-heading"><div><span className="admin-eyebrow">LATEST ACTIVITY</span><h2>Recent orders</h2></div><button type="button" className="admin-text-button" onClick={() => setSection("Orders")}>View all →</button></div>{orders.length ? <div className="admin-recent-orders">{orders.slice(0, 5).map((order) => <div key={order.id}><span className="admin-order-id">{order.id}</span><span>{order.customer?.fullName || "Customer"}</span><strong>{formatPrice(Number(order.total || 0))}</strong><StatusBadge status={order.status || "Processing"} /></div>)}</div> : <EmptyTable>No demo orders yet.</EmptyTable>}</section>
+              <section className="admin-panel admin-recent-panel"><div className="admin-panel-heading"><div><span className="admin-eyebrow">LATEST ACTIVITY</span><h2>Recent orders</h2></div><button type="button" className="admin-text-button" onClick={() => setSection("Orders")}>View all →</button></div>{ordersLoading && !orders.length ? <EmptyTable>Loading recent orders…</EmptyTable> : ordersError && !orders.length ? <EmptyTable>Orders are unavailable until the API responds.</EmptyTable> : orders.length ? <div className="admin-recent-orders">{orders.slice(0, 5).map((order) => <div key={order.id}><span className="admin-order-id">{order.id}</span><span>{order.customer?.fullName || "Customer"}</span><strong>{formatPrice(Number(order.total || 0))}</strong><StatusBadge status={order.status || "Processing"} /></div>)}</div> : <EmptyTable>No orders yet.</EmptyTable>}</section>
               <section className="admin-panel admin-low-stock-panel"><div className="admin-panel-heading"><div><span className="admin-eyebrow">INVENTORY WATCH</span><h2>Needs attention</h2></div><button type="button" className="admin-text-button" onClick={() => setSection("Inventory")}>Inventory →</button></div>{lowStock.length ? lowStock.slice(0, 5).map((product) => <div className="admin-low-stock-row" key={product.id}><span>{product.name}</span><strong>{product.stock} left</strong></div>) : <EmptyTable>All products are above the low-stock threshold.</EmptyTable>}</section>
             </div>
           </>
@@ -286,15 +330,15 @@ export default function AdminDashboardPage({ products, orders, customers, produc
           <section className="admin-panel admin-table-panel">
             <div className="admin-panel-heading admin-table-heading"><div><span className="admin-eyebrow">CATALOG / OPERATIONS</span><h2>{filteredTitle()}</h2></div><div className="admin-table-tools"><label className="admin-search"><Icon name="search" size={16} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder={`Search ${section.toLowerCase()}…`} aria-label={`Search ${section.toLowerCase()}`} /></label>{section === "Products" && <button type="button" className="admin-primary-button" onClick={() => setProductModal({ product: null })}><Icon name="plus" size={16} /> Add product</button>}{section === "Orders" && <select className="admin-filter" value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)} aria-label="Filter orders by status"><option>All statuses</option>{orderStatuses.map((status) => <option key={status}>{status}</option>)}</select>}</div></div>
             <div className="admin-table-wrap">
-              {section === "Products" && (productsLoading ? <EmptyTable>Loading products from Spring Boot…</EmptyTable> : <ProductsTable products={filteredProducts} onView={setViewProduct} onEdit={(product) => setProductModal({ product })} onDelete={deleteProduct} />)}
-              {section === "Inventory" && (productsLoading ? <EmptyTable>Loading inventory from Spring Boot…</EmptyTable> : <InventoryTable products={filteredProducts} threshold={Number(profile.lowStockThreshold ?? 5)} />)}
-              {section === "Orders" && <OrdersTable orders={filteredOrders} onStatusChange={updateStatus} />}
-              {section === "Customers" && <CustomersTable customers={filteredCustomers} orders={orders} />}
+              {section === "Products" && (productsLoading ? <EmptyTable>Loading products from Spring Boot…</EmptyTable> : productsError && !products.length ? <EmptyTable>Products are unavailable until the API responds.</EmptyTable> : <ProductsTable products={filteredProducts} onView={setViewProduct} onEdit={(product) => setProductModal({ product })} onDelete={deleteProduct} />)}
+              {section === "Inventory" && (productsLoading ? <EmptyTable>Loading inventory from Spring Boot…</EmptyTable> : productsError && !products.length ? <EmptyTable>Inventory is unavailable until the API responds.</EmptyTable> : <InventoryTable products={filteredProducts} threshold={Number(profile.lowStockThreshold ?? 5)} />)}
+              {section === "Orders" && (ordersLoading ? <EmptyTable>Loading orders from Spring Boot…</EmptyTable> : ordersError && !orders.length ? <EmptyTable>Orders are unavailable until the API responds.</EmptyTable> : <OrdersTable orders={filteredOrders} updatingOrderId={updatingOrderId} onStatusChange={updateStatus} />)}
+              {section === "Customers" && (customersLoading ? <EmptyTable>Loading customers from Spring Boot…</EmptyTable> : customersError && !customers.length ? <EmptyTable>Customers are unavailable until the API responds.</EmptyTable> : <CustomersTable customers={filteredCustomers} orders={orders} ordersUnavailable={Boolean((ordersLoading || ordersError) && !orders.length)} />)}
             </div>
           </section>
         )}
 
-        {section === "Analytics" && <div className="admin-analytics-grid"><MiniChart title="Demo sales" points={chartPoints} valueKey="sales" formatValue={formatPrice} /><MiniChart title="Orders placed" points={chartPoints} valueKey="orders" formatValue={(value) => String(value)} color="clay" /><section className="admin-panel admin-analytics-summary"><span className="admin-eyebrow">LIFETIME DEMO PERFORMANCE</span><h2>{formatPrice(revenue)}</h2><p>Revenue from saved demo orders that have not been cancelled.</p><div><span>Total orders</span><strong>{orders.length}</strong></div><div><span>Average order value</span><strong>{orders.length ? formatPrice(revenue / Math.max(1, orders.filter((order) => order.status !== "Cancelled").length)) : formatPrice(0)}</strong></div></section></div>}
+        {section === "Analytics" && <div className="admin-analytics-grid"><MiniChart title="Sales" points={chartPoints} valueKey="sales" formatValue={formatPrice} /><MiniChart title="Orders placed" points={chartPoints} valueKey="orders" formatValue={(value) => String(value)} color="clay" /><section className="admin-panel admin-analytics-summary"><span className="admin-eyebrow">LIFETIME PERFORMANCE</span><h2>{ordersLoading && !orders.length ? "…" : formatPrice(revenue)}</h2><p>Revenue from orders that have not been cancelled.</p><div><span>Total orders</span><strong>{ordersLoading && !orders.length ? "…" : orders.length}</strong></div><div><span>Average order value</span><strong>{ordersLoading && !orders.length ? "…" : orders.length ? formatPrice(revenue / Math.max(1, orders.filter((order) => order.status !== "Cancelled").length)) : formatPrice(0)}</strong></div></section></div>}
 
         {section === "Settings" && <section className="admin-panel admin-settings-panel"><div className="admin-panel-heading"><div><span className="admin-eyebrow">WORKSPACE PREFERENCES</span><h2>Admin profile & settings</h2></div></div><form className="admin-settings-form" onSubmit={saveProfile}><label className="admin-field"><span>Display name</span><input value={profile.name || ""} onChange={(event) => { setSettingsSaved(false); setProfile((current) => ({ ...current, name: event.target.value })); }} required /></label><label className="admin-field"><span>Email address</span><input type="email" value={profile.email || ""} onChange={(event) => { setSettingsSaved(false); setProfile((current) => ({ ...current, email: event.target.value })); }} required /></label><label className="admin-field"><span>Low-stock alert threshold</span><input type="number" min="0" step="1" value={profile.lowStockThreshold ?? 5} onChange={(event) => { setSettingsSaved(false); setProfile((current) => ({ ...current, lowStockThreshold: Number(event.target.value) })); }} required /></label><label className="admin-settings-check"><input type="checkbox" checked={profile.orderAlerts !== false} onChange={(event) => { setSettingsSaved(false); setProfile((current) => ({ ...current, orderAlerts: event.target.checked })); }} /><span>Show order activity in dashboard overview</span></label><p className="admin-setting-disclaimer">Settings are saved in this browser only; they do not control a secured admin account.</p><button type="submit" className="admin-primary-button">{settingsSaved ? "Settings saved" : "Save settings"}</button></form></section>}
       </main>
@@ -319,12 +363,12 @@ function InventoryTable({ products, threshold }) {
   return <table className="admin-table"><thead><tr><th>Product</th><th>Category</th><th>Available</th><th>Inventory status</th></tr></thead><tbody>{products.map((product) => <tr key={product.id}><td><div className="admin-product-cell"><img src={imageUrl(product.image, 100, 100)} alt="" /><span><strong>{product.name}</strong><small>SKU · {product.id}</small></span></div></td><td>{product.category}</td><td><strong>{product.stock}</strong> units</td><td><StatusBadge status={product.stock === 0 ? "Out of stock" : product.stock <= threshold ? "Low stock" : "In stock"} /></td></tr>)}</tbody></table>;
 }
 
-function OrdersTable({ orders, onStatusChange }) {
+function OrdersTable({ orders, updatingOrderId, onStatusChange }) {
   if (!orders.length) return <EmptyTable>No orders match these filters.</EmptyTable>;
-  return <table className="admin-table"><thead><tr><th>Order</th><th>Customer</th><th>Date</th><th>Payment</th><th>Total</th><th>Status</th></tr></thead><tbody>{orders.map((order) => <tr key={order.id}><td><strong className="admin-order-id">{order.id}</strong><small className="admin-order-items">{order.items?.length || 0} line items</small></td><td>{order.customer?.fullName || "Customer"}<small className="admin-order-items">{order.customer?.email || ""}</small></td><td>{order.createdAt ? new Date(order.createdAt).toLocaleDateString() : "—"}</td><td>{order.paymentMethod || "Demo"}</td><td><strong>{formatPrice(Number(order.total || 0))}</strong></td><td><select className="admin-status-select" value={order.status || "Processing"} onChange={(event) => onStatusChange(order.id, event.target.value)} aria-label={`Update status for order ${order.id}`}>{orderStatuses.map((status) => <option key={status}>{status}</option>)}</select></td></tr>)}</tbody></table>;
+  return <table className="admin-table"><thead><tr><th>Order</th><th>Customer</th><th>Date</th><th>Payment</th><th>Total</th><th>Status</th></tr></thead><tbody>{orders.map((order) => <tr key={order.id}><td><strong className="admin-order-id">{order.id}</strong><small className="admin-order-items">{order.items?.length || 0} line items</small></td><td>{order.customer?.fullName || "Customer"}<small className="admin-order-items">{order.customer?.email || ""}</small></td><td>{order.createdAt ? new Date(order.createdAt).toLocaleDateString() : "—"}</td><td>{order.paymentMethod || "Cash on Delivery"}</td><td><strong>{formatPrice(Number(order.total || 0))}</strong></td><td><select className="admin-status-select" value={order.status || "Processing"} disabled={updatingOrderId === order.id} onChange={(event) => onStatusChange(order.id, event.target.value)} aria-label={`Update status for order ${order.id}`}>{orderStatuses.map((status) => <option key={status}>{status}</option>)}</select></td></tr>)}</tbody></table>;
 }
 
-function CustomersTable({ customers, orders }) {
-  if (!customers.length) return <EmptyTable>No registered demo customers yet.</EmptyTable>;
-  return <table className="admin-table"><thead><tr><th>Customer</th><th>Email</th><th>Phone</th><th>Orders</th><th>Joined</th></tr></thead><tbody>{customers.map((customer) => <tr key={customer.id}><td><div className="admin-customer-cell"><span>{customer.name.slice(0, 1).toUpperCase()}</span><strong>{customer.name}</strong></div></td><td>{customer.email}</td><td>{customer.phone}</td><td>{orders.filter((order) => order.customer?.email?.toLowerCase() === customer.email.toLowerCase()).length}</td><td>{customer.createdAt ? new Date(customer.createdAt).toLocaleDateString() : "—"}</td></tr>)}</tbody></table>;
+function CustomersTable({ customers, orders, ordersUnavailable = false }) {
+  if (!customers.length) return <EmptyTable>No registered customers yet.</EmptyTable>;
+  return <table className="admin-table"><thead><tr><th>Customer</th><th>Email</th><th>Phone</th><th>Orders</th><th>Joined</th></tr></thead><tbody>{customers.map((customer) => <tr key={customer.id}><td><div className="admin-customer-cell"><span>{customer.name.slice(0, 1).toUpperCase()}</span><strong>{customer.name}</strong></div></td><td>{customer.email}</td><td>{customer.phone || "—"}</td><td>{ordersUnavailable ? "—" : orders.filter((order) => order.userId === customer.id).length}</td><td>{customer.createdAt ? new Date(customer.createdAt).toLocaleDateString() : "—"}</td></tr>)}</tbody></table>;
 }

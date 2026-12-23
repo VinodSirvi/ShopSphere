@@ -168,7 +168,8 @@ export function Header({
             {user ? (
               <>
                 <span className="mobile-user-name">Hi, {user.name}</span>
-                <Link to="/admin">Admin</Link>
+                <Link to="/orders">Orders</Link>
+                {user.role === "ADMIN" && <Link to="/admin">Admin</Link>}
                 <button type="button" onClick={onLogout}>Log out</button>
               </>
             ) : (
@@ -193,7 +194,10 @@ export function Header({
           {user ? (
             <>
               <span className="header-user-name">Hi, {user.name}</span>
-              <Link className="admin-shortcut" to="/admin">Admin</Link>
+              <Link className="admin-shortcut" to="/orders">Orders</Link>
+              {user.role === "ADMIN" && (
+                <Link className="admin-shortcut" to="/admin">Admin</Link>
+              )}
               <button type="button" className="text-button logout-button" onClick={onLogout}>
                 Log out
               </button>

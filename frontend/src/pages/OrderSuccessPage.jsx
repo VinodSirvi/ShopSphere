@@ -1,41 +1,110 @@
-import { useMemo } from "react";
+import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { formatPrice, imageUrl } from "../data/products";
-import { Icon } from "../components/Storefront";
+import { formatPrice } from "../data/products";
+import { Icon, ProductImage } from "../components/Storefront";
+import { getOrder } from "../services/orderApi";
 
-export default function OrderSuccessPage() {
+export default function OrderSuccessRoute() {
   const { orderId } = useParams();
-  const order = useMemo(() => {
-    try {
-      const saved = JSON.parse(
-        localStorage.getItem("shopsphere-last-order") || "null",
-      );
-      if (saved?.id === orderId) return saved;
-      const orders = JSON.parse(
-        localStorage.getItem("shopsphere-orders") || "[]",
-      );
-      return Array.isArray(orders)
-        ? orders.find((item) => item.id === orderId) || null
-        : null;
-    } catch {
-      return null;
-    }
-  }, [orderId]);
+  return <OrderSuccessPage key={orderId} orderId={orderId} />;
+}
 
-  if (!order) {
+function OrderSuccessPage({ orderId }) {
+  const [order, setOrder] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [notFound, setNotFound] = useState(false);
+  const [retryCount, setRetryCount] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    getOrder(orderId)
+      .then((apiOrder) => {
+        if (!active) return;
+        setOrder(apiOrder);
+        setError("");
+        setNotFound(false);
+      })
+      .catch((fetchError) => {
+        if (!active) return;
+        setOrder(null);
+        if (fetchError.status === 404) {
+          setNotFound(true);
+          setError("");
+        } else {
+          setNotFound(false);
+          setError(fetchError.message || "Could not load your order details.");
+        }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [orderId, retryCount]);
+
+  if (loading) {
+    return (
+      <div className="order-success-page section-wrap">
+        <div className="order-success-card" role="status">
+          <span className="eyebrow">SHOPSPHERE</span>
+          <h1>Loading your order…</h1>
+          <p>Fetching your order confirmation from our server.</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <div className="order-success-page section-wrap">
+        <div className="order-success-card" role="alert">
+          <span className="eyebrow">SHOPSPHERE</span>
+          <h1>We couldn’t load this order.</h1>
+          <p>{error}</p>
+          <div className="order-history-actions">
+            <button
+              type="button"
+              className="button button-dark"
+              onClick={() => {
+                setLoading(true);
+                setError("");
+                setRetryCount((count) => count + 1);
+              }}
+            >
+              Try again
+            </button>
+            <Link className="link-button" to="/orders">
+              View order history
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (notFound || !order) {
     return (
       <div className="order-success-page section-wrap">
         <div className="order-success-card">
           <span className="eyebrow">SHOPSPHERE</span>
           <h1>Order details unavailable.</h1>
-          <p>This demo order could not be found on this device.</p>
-          <Link className="button button-dark" to="/">
-            Continue shopping <Icon name="arrow" size={18} />
-          </Link>
+          <p>This order could not be found for your account.</p>
+          <div className="order-history-actions">
+            <Link className="button button-dark" to="/orders">
+              View my orders <Icon name="arrow" size={18} />
+            </Link>
+            <Link className="link-button" to="/">
+              Continue shopping
+            </Link>
+          </div>
         </div>
       </div>
     );
   }
+
+  const shippingDetails = order.shippingDetails || order.customer || {};
 
   return (
     <div className="order-success-page">
@@ -45,11 +114,11 @@ export default function OrderSuccessPage() {
             <Icon name="check" size={28} />
           </div>
           <div>
-            <span className="eyebrow">DEMO ORDER CONFIRMED</span>
+            <span className="eyebrow">ORDER CONFIRMED</span>
             <h1>Good finds are on their way.</h1>
             <p>
-              Thank you, {order.customer.fullName}. Your ShopSphere demo order
-              has been created.
+              Thank you, {shippingDetails.fullName || "valued shopper"}. Your
+              ShopSphere order has been placed.
             </p>
           </div>
         </div>
@@ -57,7 +126,7 @@ export default function OrderSuccessPage() {
         <div className="order-success-meta">
           <div>
             <span>Order ID</span>
-            <strong>{order.id}</strong>
+            <strong>{order.orderNumber}</strong>
           </div>
           <div>
             <span>Payment</span>
@@ -65,7 +134,7 @@ export default function OrderSuccessPage() {
           </div>
           <div>
             <span>Status</span>
-            <strong>Demo confirmed</strong>
+            <strong>{order.status}</strong>
           </div>
         </div>
 
@@ -75,17 +144,14 @@ export default function OrderSuccessPage() {
             {order.items.map((item) => (
               <article className="order-success-item" key={item.id}>
                 <div className={`order-success-image ${item.color}`}>
-                  <img
-                    src={imageUrl(item.image, 240, 240)}
-                    alt={item.imageAlt}
-                  />
+                  <ProductImage product={item} />
                 </div>
                 <div>
                   <span>{item.category}</span>
                   <h2>{item.name}</h2>
                   <small>Qty {item.quantity}</small>
                 </div>
-                <strong>{formatPrice(item.price * item.quantity)}</strong>
+                <strong>{formatPrice(item.lineTotal)}</strong>
               </article>
             ))}
           </section>
@@ -114,25 +180,30 @@ export default function OrderSuccessPage() {
               <strong>{formatPrice(order.total)}</strong>
             </div>
             <p className="demo-payment-note">
-              This is a demo checkout. No real payment was processed.
+              Order saved to your account. No online payment gateway was charged.
             </p>
-            <Link className="button button-dark" to="/">
-              Continue shopping <Icon name="arrow" size={18} />
-            </Link>
+            <div className="order-success-actions">
+              <Link className="button button-dark" to="/orders">
+                View all orders <Icon name="arrow" size={18} />
+              </Link>
+              <Link className="link-button" to="/">
+                Continue shopping
+              </Link>
+            </div>
           </aside>
         </div>
 
         <div className="order-success-delivery">
           <span className="eyebrow">DELIVER TO</span>
           <p>
-            {order.customer.fullName}
+            {shippingDetails.fullName}
             <br />
-            {order.customer.address}
+            {shippingDetails.address}
             <br />
-            {order.customer.city}, {order.customer.state}{" "}
-            {order.customer.pinCode}
+            {shippingDetails.city}, {shippingDetails.state}{" "}
+            {shippingDetails.pinCode}
             <br />
-            {order.customer.country}
+            {shippingDetails.country}
           </p>
         </div>
       </div>
