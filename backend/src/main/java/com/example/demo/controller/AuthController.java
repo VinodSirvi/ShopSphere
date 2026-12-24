@@ -34,17 +34,21 @@ public class AuthController {
 	private final JwtService jwtService;
 	private final String cookieName;
 	private final boolean cookieSecure;
+    private final String cookieSameSite;
+     
 
 	public AuthController(
 			AuthService authService,
 			JwtService jwtService,
 			@Value("${app.jwt.cookie-name:shopsphere_auth}") String cookieName,
-			@Value("${app.jwt.cookie-secure:false}") boolean cookieSecure
+			@Value("${app.jwt.cookie-secure:false}") boolean cookieSecure,
+			@Value("${app.jwt.cookie-same-site:Lax}") String cookieSameSite
 	) {
 		this.authService = authService;
 		this.jwtService = jwtService;
 		this.cookieName = cookieName;
 		this.cookieSecure = cookieSecure;
+		this.cookieSameSite = cookieSameSite;
 	}
 
 	@GetMapping("/csrf")
@@ -79,7 +83,7 @@ public class AuthController {
 				.httpOnly(true)
 				.secure(cookieSecure)
 				.path("/")
-				.sameSite("Lax")
+				.sameSite(cookieSameSite)
 				.maxAge(Duration.ZERO)
 				.build();
 		return ResponseEntity.noContent()
@@ -101,7 +105,7 @@ public class AuthController {
 				.httpOnly(true)
 				.secure(cookieSecure)
 				.path("/")
-				.sameSite("Lax");
+				.sameSite(cookieSameSite);
 		if (remember) {
 			builder.maxAge(Duration.ofSeconds(jwtService.getTtlSeconds(true)));
 		}

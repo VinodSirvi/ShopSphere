@@ -63,19 +63,22 @@ public class SecurityConfig {
 	private final String jwtIssuer;
 	private final String cookieName;
 	private final boolean cookieSecure;
+    private final String cookieSameSite;
 
 	public SecurityConfig(
 			@Value("${app.cors.allowed-origins:http://localhost:5173,http://127.0.0.1:5173,http://localhost:5174,http://127.0.0.1:5174}") String allowedOrigins,
 			@Value("${app.jwt.secret:}") String jwtSecret,
 			@Value("${app.jwt.issuer:shopsphere}") String jwtIssuer,
 			@Value("${app.jwt.cookie-name:shopsphere_auth}") String cookieName,
-			@Value("${app.jwt.cookie-secure:false}") boolean cookieSecure
+			@Value("${app.jwt.cookie-secure:false}") boolean cookieSecure,
+			@Value("${app.jwt.cookie-same-site:Lax}") String cookieSameSite
 	) {
 		this.allowedOrigins = allowedOrigins;
 		this.jwtSecret = jwtSecret;
 		this.jwtIssuer = jwtIssuer;
 		this.cookieName = cookieName;
 		this.cookieSecure = cookieSecure;
+		this.cookieSameSite = cookieSameSite;
 	}
 
 	@Bean
@@ -141,7 +144,7 @@ public class SecurityConfig {
 		CookieCsrfTokenRepository csrfRepository = CookieCsrfTokenRepository.withHttpOnlyFalse();
 		csrfRepository.setCookieCustomizer(cookie -> cookie
 				.path("/")
-				.sameSite("Lax")
+				.sameSite(cookieSameSite)
 				.secure(cookieSecure));
 
 		CsrfTokenRequestAttributeHandler csrfRequestHandler = new CsrfTokenRequestAttributeHandler();
